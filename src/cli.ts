@@ -38,6 +38,7 @@ function get_args() {
   let output = ''
   let format = ''
   let service_account = ''
+  let is_google_sheet = false
   let trim_string = true
   let trim_rows = true
   let trim_cols = true
@@ -74,6 +75,16 @@ function get_args() {
         if (!output) {
           throw new Error('Missing output file')
         }
+        break
+      }
+      case '--google-sheet':
+      case '--gsheet': {
+        i++
+        input = args[i]
+        if (!input) {
+          throw new Error('Missing Google Sheet URL or ID')
+        }
+        is_google_sheet = true
         break
       }
       case '--service-account':
@@ -256,6 +267,7 @@ function get_args() {
     return {
       input,
       service_account,
+      is_google_sheet,
       list: true as const,
     }
   }
@@ -277,6 +289,7 @@ function get_args() {
     input,
     output,
     service_account,
+    is_google_sheet,
     trim_string,
     trim_rows,
     trim_cols,
@@ -408,7 +421,7 @@ async function main() {
   let temp_file = ''
 
   try {
-    if (is_google_sheet_url(input)) {
+    if (args.is_google_sheet || is_google_sheet_url(input)) {
       if (
         !args.list &&
         extname(args.output) === '.xlsx' &&
