@@ -317,8 +317,8 @@ Options:
   -v, --version          Show version
 
 Google Sheets:
-  Input can be a Google Sheets URL (downloaded via a service account).
-  --google-credentials <file>  Service account JSON key file
+  Input can be a Google Sheets URL (public sheets need no credentials).
+  --google-credentials <file>  Service account JSON key file for private sheets
                                (default: GOOGLE_APPLICATION_CREDENTIALS)
 
 Options to disable trimming (default is enabled):
@@ -374,6 +374,9 @@ Examples:
   export-table --output export.json source.md
   convert-table export.json --input source.md
   table-transform --no-trim-string source.xlsx export.json --array
+
+  # download public google sheet
+  table-transform "https://docs.google.com/spreadsheets/d/<id>/edit" sheet.xlsx
 
   # download private google sheet (shared with the service account)
   table-transform "https://docs.google.com/spreadsheets/d/<id>/edit" sheet.xlsx --google-credentials service-account.json
