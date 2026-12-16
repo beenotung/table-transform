@@ -58,8 +58,8 @@ Options:
   -v, --version          Show version
 
 Google Sheets:
-  Input can be a Google Sheets URL (downloaded via a service account).
-  --google-credentials <file>  Service account JSON key file
+  Input can be a Google Sheets URL (public sheets need no credentials).
+  --google-credentials <file>  Service account JSON key file for private sheets
                                (default: GOOGLE_APPLICATION_CREDENTIALS)
 
 Options to disable trimming (default is enabled):
@@ -129,13 +129,17 @@ Run `table-transform --help` for more example commands.
 
 ## Download Google Sheet
 
+Public Google Sheets (anyone with the link can view) can be downloaded directly without credentials:
+
+```bash
+table-transform "https://docs.google.com/spreadsheets/d/<id>/edit" sheet.xlsx
+```
+
 Private Google Sheets can be downloaded as local `.xlsx` files using a service account:
 
 1. Enable **Google Drive API** in a Google Cloud project.
 2. Create a service account and download its JSON key file.
 3. Share the Google Sheet with the service account's `client_email` as Viewer.
-
-CLI:
 
 ```bash
 table-transform "https://docs.google.com/spreadsheets/d/<id>/edit" sheet.xlsx \
@@ -143,6 +147,7 @@ table-transform "https://docs.google.com/spreadsheets/d/<id>/edit" sheet.xlsx \
 ```
 
 The credentials file can also be set with the `GOOGLE_APPLICATION_CREDENTIALS` environment variable.
+When credentials are absent, `download_google_sheet` falls back to Google's public export endpoint.
 When the output is `.xlsx` without column-selection or no-trim options, the workbook is saved directly; otherwise it is converted through the regular pipeline.
 
 Library:
@@ -150,6 +155,13 @@ Library:
 ```typescript
 import { download_google_sheet } from 'table-transform'
 
+// public sheet
+await download_google_sheet({
+  url: 'https://docs.google.com/spreadsheets/d/<id>/edit',
+  file: 'sheet.xlsx',
+})
+
+// private sheet (share it with the service account's client_email)
 await download_google_sheet({
   url: 'https://docs.google.com/spreadsheets/d/<id>/edit',
   file: 'sheet.xlsx',
