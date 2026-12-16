@@ -430,11 +430,11 @@ export async function download_google_sheet(args: {
   if (credentials_path) {
     let credentials = load_google_service_account(credentials_path)
     let access_token = await get_google_access_token(credentials)
-    let export_url =
+    let file_url =
       'https://www.googleapis.com/drive/v3/files/' +
-      encodeURIComponent(sheet_id) +
-      '/export?mimeType=' +
-      encodeURIComponent(google_sheet_mime)
+      encodeURIComponent(sheet_id)
+    let export_url =
+      file_url + '/export?mimeType=' + encodeURIComponent(google_sheet_mime)
     res = await fetch(export_url, {
       headers: {
         authorization: `Bearer ${access_token}`,
@@ -444,6 +444,25 @@ export async function download_google_sheet(args: {
       res.status === 404 || res.status === 403
         ? ` Ensure the sheet is shared with ${credentials.client_email} and Google Drive API is enabled for the service account project.`
         : ''
+    if (res.status === 403) {
+      let text = await res.text()
+      if (text.includes('Export only supports Docs Editors files')) {
+        // uploaded Office file (e.g. .xlsx) instead of native Google Sheet
+        res = await fetch(file_url + '?alt=media', {
+          headers: {
+            authorization: `Bearer ${access_token}`,
+          },
+        })
+        failure_hint =
+          res.status === 404 || res.status === 403
+            ? ` Ensure the file is shared with ${credentials.client_email} and Google Drive API is enabled for the service account project.`
+            : ''
+      } else {
+        throw new Error(
+          `Failed to export Google Sheet: ${format_google_api_error(403, text)}.${failure_hint}`,
+        )
+      }
+    }
   } else {
     let export_url =
       'https://docs.google.com/spreadsheets/d/' +
