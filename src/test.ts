@@ -1,6 +1,7 @@
 import { csv_to_json, from_csv } from '@beenotung/tslib'
 import {
   convert_file,
+  download_google_sheet,
   list_sheet_names,
   read_csv_file,
   read_file,
@@ -218,6 +219,19 @@ function test_filter_fields() {
   )
 }
 
+async function test_download_google_sheet() {
+  let url = process.env.GOOGLE_SHEET_URL
+  if (!url) {
+    throw new Error('Set GOOGLE_SHEET_URL to run this test')
+  }
+  await download_google_sheet({
+    url,
+    file: 'res/google-sheet.xlsx',
+  })
+  let names = list_sheet_names('res/google-sheet.xlsx')
+  assert(names.length > 0)
+}
+
 // let data = test_xlsx_file()
 // let data = test_md_file()
 // test_convert()
@@ -229,6 +243,7 @@ test_newline()
 test_txt_file()
 test_list_sheet_names()
 test_filter_fields()
+// test_download_google_sheet()
 // console.log(data)
 // debugger
 
