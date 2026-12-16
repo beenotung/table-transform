@@ -14,6 +14,7 @@ Convert tabular data between markdown, CSV, TSV, Excel (xlsx), JSON, and plain t
 - Trim whitespace, empty rows, and empty columns by default (can be disabled)
 - Pick or exclude columns by header name
 - Export JSON as array of objects or 2D array of values
+- Download private Google Sheets (and uploaded `.xlsx` files) as local `.xlsx` via a service account
 - TypeScript support with typed return values per format
 
 ## Installation
@@ -55,6 +56,11 @@ Options:
   -l, --list             List sheet/table names
   -h, --help             Show help message
   -v, --version          Show version
+
+Google Sheets:
+  Input can be a Google Sheets URL (public sheets need no credentials).
+  --google-credentials <file>  Service account JSON key file for private sheets
+                               (default: GOOGLE_APPLICATION_CREDENTIALS)
 
 Options to disable trimming (default is enabled):
   --no-trim-string       Preserve leading/trailing whitespace characters in string values
@@ -120,6 +126,49 @@ table-transform source.csv -x "Email, CV" export.csv
 ```
 
 Run `table-transform --help` for more example commands.
+
+## Download Google Sheet
+
+Public Google Sheets (anyone with the link can view) can be downloaded directly without credentials:
+
+```bash
+table-transform "https://docs.google.com/spreadsheets/d/<id>/edit" sheet.xlsx
+```
+
+Private Google Sheets can be downloaded as local `.xlsx` files using a service account.
+This supports both native Google Sheets (exported via Drive API) and uploaded `.xlsx` files stored in Google Drive (downloaded as the original file via Drive media endpoint):
+
+1. Enable **Google Drive API** in a Google Cloud project.
+2. Create a service account and download its JSON key file.
+3. Share the Google Sheet with the service account's `client_email` as Viewer.
+
+```bash
+table-transform "https://docs.google.com/spreadsheets/d/<id>/edit" sheet.xlsx \
+  --google-credentials service-account.json
+```
+
+The credentials file can also be set with the `GOOGLE_APPLICATION_CREDENTIALS` environment variable.
+When credentials are absent, `download_google_sheet` falls back to Google's public export endpoint.
+When the output is `.xlsx` without column-selection or no-trim options, the workbook is saved directly; otherwise it is converted through the regular pipeline.
+
+Library:
+
+```typescript
+import { download_google_sheet } from 'table-transform'
+
+// public sheet
+await download_google_sheet({
+  url: 'https://docs.google.com/spreadsheets/d/<id>/edit',
+  file: 'sheet.xlsx',
+})
+
+// private sheet (share it with the service account's client_email)
+await download_google_sheet({
+  url: 'https://docs.google.com/spreadsheets/d/<id>/edit',
+  file: 'sheet.xlsx',
+  service_account_file: 'service-account.json', // optional if GOOGLE_APPLICATION_CREDENTIALS is set
+})
+```
 
 ## Library Usage Example
 
@@ -325,6 +374,15 @@ export function convert_file(
 ): void
 
 export function list_sheet_names(file: string): string[]
+
+export function download_google_sheet(args: {
+  /** Google Sheets URL or spreadsheet ID */
+  url: string
+  /** Local destination path, must end with .xlsx */
+  file: string
+  /** Service account JSON key file, default GOOGLE_APPLICATION_CREDENTIALS */
+  service_account_file?: string
+}): Promise<void>
 
 export function read_xlsx_file(
   args: {

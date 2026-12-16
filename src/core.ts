@@ -1,5 +1,6 @@
 import { readFile, writeFile, utils } from '@e965/xlsx'
 import { to_csv, from_csv } from '@beenotung/tslib/csv'
+import { createSign } from 'crypto'
 import { readFileSync, writeFileSync } from 'fs'
 import { basename, dirname, extname, join } from 'path'
 
@@ -248,6 +249,248 @@ export function convert_file(
     json_format,
     separator: output_separator,
   })
+}
+
+const google_sheet_mime =
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+const google_drive_readonly_scope =
+  'https://www.googleapis.com/auth/drive.readonly'
+
+type GoogleServiceAccount = {
+  client_email: string
+  private_key: string
+  token_uri?: string
+}
+
+type GoogleAccessToken = {
+  access_token: string
+  expires_at: number
+}
+
+const google_token_cache = new Map<string, GoogleAccessToken>()
+
+function parse_google_sheet_id(url_or_id: string): string {
+  let value = url_or_id.trim()
+  let match = value.match(/\/spreadsheets\/(?:u\/\d+\/)?d\/([a-zA-Z0-9_-]+)/)
+  if (match) {
+    return match[1]
+  }
+  match = value.match(/[?&]id=([a-zA-Z0-9_-]+)/)
+  if (match) {
+    return match[1]
+  }
+  if (/^[a-zA-Z0-9_-]+$/.test(value)) {
+    return value
+  }
+  throw new Error(`Invalid Google Sheets URL or ID: ${url_or_id}`)
+}
+
+function load_google_service_account(
+  file: string | undefined,
+): GoogleServiceAccount {
+  let path = file || process.env.GOOGLE_APPLICATION_CREDENTIALS
+  if (!path) {
+    throw new Error(
+      'Missing Google service account credentials: provide service_account_file or set GOOGLE_APPLICATION_CREDENTIALS',
+    )
+  }
+  let text: string
+  try {
+    text = readFileSync(path, 'utf-8')
+  } catch (error) {
+    throw new Error(
+      `Failed to read Google service account file ${JSON.stringify(path)}: ${String(error)}`,
+    )
+  }
+  let data: any
+  try {
+    data = JSON.parse(text)
+  } catch (error) {
+    throw new Error(
+      `Invalid JSON in Google service account file ${JSON.stringify(path)}: ${String(error)}`,
+    )
+  }
+  if (
+    !data ||
+    typeof data.client_email !== 'string' ||
+    typeof data.private_key !== 'string'
+  ) {
+    throw new Error(
+      `Invalid Google service account file ${JSON.stringify(path)}: missing client_email or private_key`,
+    )
+  }
+  return {
+    client_email: data.client_email,
+    private_key: data.private_key,
+    token_uri: typeof data.token_uri === 'string' ? data.token_uri : undefined,
+  }
+}
+
+function to_base64url(input: string | Buffer): string {
+  return Buffer.from(input)
+    .toString('base64')
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
+    .replace(/=+$/, '')
+}
+
+function format_google_api_error(status: number, text: string): string {
+  try {
+    let data = JSON.parse(text)
+    let error = data?.error
+    let message =
+      typeof error === 'string'
+        ? error
+        : error?.message || data?.error_description || data?.message
+    if (typeof message === 'string' && message) {
+      return `HTTP ${status}: ${message}`
+    }
+  } catch {}
+  let snippet = text.trim().slice(0, 300)
+  return snippet ? `HTTP ${status}: ${snippet}` : `HTTP ${status}`
+}
+
+async function get_google_access_token(
+  credentials: GoogleServiceAccount,
+): Promise<string> {
+  let token_uri = credentials.token_uri || 'https://oauth2.googleapis.com/token'
+  let cache_key = credentials.client_email + '\n' + token_uri
+  let now = Math.floor(Date.now() / 1000)
+  let cached = google_token_cache.get(cache_key)
+  if (cached && cached.expires_at - 60 > now) {
+    return cached.access_token
+  }
+  let header = to_base64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }))
+  let payload = to_base64url(
+    JSON.stringify({
+      iss: credentials.client_email,
+      scope: google_drive_readonly_scope,
+      aud: token_uri,
+      iat: now,
+      exp: now + 3600,
+    }),
+  )
+  let unsigned = header + '.' + payload
+  let signature = createSign('RSA-SHA256')
+    .update(unsigned)
+    .sign(credentials.private_key)
+  let assertion = unsigned + '.' + to_base64url(signature)
+  let res = await fetch(token_uri, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion,
+    }),
+  })
+  let text = await res.text()
+  let data: any
+  try {
+    data = JSON.parse(text)
+  } catch {
+    data = undefined
+  }
+  if (!res.ok || !data || typeof data.access_token !== 'string') {
+    throw new Error(
+      `Failed to get Google access token (${format_google_api_error(res.status, text)})`,
+    )
+  }
+  let expires_in = Number(data.expires_in)
+  if (!Number.isFinite(expires_in) || expires_in <= 0) {
+    expires_in = 3600
+  }
+  google_token_cache.set(cache_key, {
+    access_token: data.access_token,
+    expires_at: now + expires_in,
+  })
+  return data.access_token
+}
+
+/**
+ * Download a Google Sheet as a local .xlsx file.
+ * Uses a service account when credentials are provided (or set via
+ * GOOGLE_APPLICATION_CREDENTIALS), otherwise downloads public sheets directly.
+ */
+export async function download_google_sheet(args: {
+  /** Google Sheets URL or spreadsheet ID. */
+  url: string
+  /** Local destination path. Must end with .xlsx. */
+  file: string
+  /** Service account JSON key file. Defaults to GOOGLE_APPLICATION_CREDENTIALS. */
+  service_account_file?: string
+}): Promise<void> {
+  if (!args.file.toLowerCase().endsWith('.xlsx')) {
+    throw new Error(`Output file must end with .xlsx: ${args.file}`)
+  }
+  let sheet_id = parse_google_sheet_id(args.url)
+  let credentials_path =
+    args.service_account_file || process.env.GOOGLE_APPLICATION_CREDENTIALS
+  let res: Response
+  let failure_hint: string
+  if (credentials_path) {
+    let credentials = load_google_service_account(credentials_path)
+    let access_token = await get_google_access_token(credentials)
+    let file_url =
+      'https://www.googleapis.com/drive/v3/files/' +
+      encodeURIComponent(sheet_id)
+    let export_url =
+      file_url + '/export?mimeType=' + encodeURIComponent(google_sheet_mime)
+    res = await fetch(export_url, {
+      headers: {
+        authorization: `Bearer ${access_token}`,
+      },
+    })
+    failure_hint =
+      res.status === 404 || res.status === 403
+        ? ` Ensure the sheet is shared with ${credentials.client_email} and Google Drive API is enabled for the service account project.`
+        : ''
+    if (res.status === 403) {
+      let text = await res.text()
+      if (text.includes('Export only supports Docs Editors files')) {
+        // uploaded Office file (e.g. .xlsx) instead of native Google Sheet
+        res = await fetch(file_url + '?alt=media', {
+          headers: {
+            authorization: `Bearer ${access_token}`,
+          },
+        })
+        failure_hint =
+          res.status === 404 || res.status === 403
+            ? ` Ensure the file is shared with ${credentials.client_email} and Google Drive API is enabled for the service account project.`
+            : ''
+      } else {
+        throw new Error(
+          `Failed to export Google Sheet: ${format_google_api_error(403, text)}.${failure_hint}`,
+        )
+      }
+    }
+  } else {
+    let export_url =
+      'https://docs.google.com/spreadsheets/d/' +
+      encodeURIComponent(sheet_id) +
+      '/export?format=xlsx'
+    res = await fetch(export_url, { redirect: 'follow' })
+    failure_hint =
+      res.status === 401 || res.status === 403 || res.status === 404
+        ? ' The sheet may not be public; make it viewable by anyone with the link or provide service account credentials.'
+        : ''
+  }
+  if (!res.ok) {
+    let text = await res.text()
+    throw new Error(
+      `Failed to export Google Sheet: ${format_google_api_error(res.status, text)}.${failure_hint}`,
+    )
+  }
+  let content_type = res.headers.get('content-type') || 'unknown'
+  let content = Buffer.from(await res.arrayBuffer())
+  if (content.length < 2 || content[0] !== 0x50 || content[1] !== 0x4b) {
+    let hint = credentials_path
+      ? ''
+      : ' The sheet may not be public; make it viewable by anyone with the link or provide service account credentials.'
+    throw new Error(
+      `Google Drive export did not return an xlsx file (content-type: ${content_type}).${hint}`,
+    )
+  }
+  writeFileSync(args.file, content)
 }
 
 export type SheetInfo = {

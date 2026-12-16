@@ -1,10 +1,22 @@
-import { readFile, readFileSync } from 'fs'
+import { readFile, readFileSync, rmSync } from 'fs'
+import { tmpdir } from 'os'
 import { join } from 'path'
-import { list_sheet_names, read_file, write_file } from './core'
+import {
+  download_google_sheet,
+  list_sheet_names,
+  read_file,
+  write_file,
+} from './core'
 
 let formats = ['md', 'markdown', 'csv', 'tsv', 'txt', 'xlsx', 'json']
 
 type ShowName = 'auto' | 'always' | 'never'
+
+function is_google_sheet_url(input: string): boolean {
+  return /^https?:\/\/(docs\.google\.com\/spreadsheets\/|docs\.google\.com\/open\?id=|sheets\.google\.com\/)/i.test(
+    input,
+  )
+}
 
 function parse_column_names(args: {
   fields: string[]
@@ -40,6 +52,7 @@ function get_args() {
   let list = false
   let fields: string[] = []
   let exclude_fields: string[] = []
+  let google_credentials = ''
   let rest: string[] = []
   for (let i = 0; i < args.length; i++) {
     let arg = args[i]
@@ -101,6 +114,14 @@ function get_args() {
         output_separator = args[i]
         if (!output_separator) {
           throw new Error('Missing output separator')
+        }
+        break
+      }
+      case '--google-credentials': {
+        i++
+        google_credentials = args[i]
+        if (!google_credentials) {
+          throw new Error('Missing Google credentials file')
         }
         break
       }
@@ -238,6 +259,7 @@ function get_args() {
     return {
       input,
       list: true as const,
+      google_credentials,
     }
   }
   if (!output) {
@@ -267,6 +289,7 @@ function get_args() {
     show_name,
     fields,
     exclude_fields,
+    google_credentials,
     list: false as const,
   }
 }
@@ -292,6 +315,11 @@ Options:
   -l, --list             List sheet/table names
   -h, --help             Show help message
   -v, --version          Show version
+
+Google Sheets:
+  Input can be a Google Sheets URL (public sheets need no credentials).
+  --google-credentials <file>  Service account JSON key file for private sheets
+                               (default: GOOGLE_APPLICATION_CREDENTIALS)
 
 Options to disable trimming (default is enabled):
   --no-trim-string       Preserve leading/trailing whitespace characters in string values
@@ -347,6 +375,12 @@ Examples:
   convert-table export.json --input source.md
   table-transform --no-trim-string source.xlsx export.json --array
 
+  # download public google sheet
+  table-transform "https://docs.google.com/spreadsheets/d/<id>/edit" sheet.xlsx
+
+  # download private google sheet (shared with the service account)
+  table-transform "https://docs.google.com/spreadsheets/d/<id>/edit" sheet.xlsx --google-credentials service-account.json
+
   # output to console
   extract-table source.xlsx /dev/stdout --format csv
   extract-table source.xlsx --format csv
@@ -367,7 +401,7 @@ Examples:
   )
 }
 
-function main() {
+async function main() {
   let args
   try {
     args = get_args()
@@ -375,30 +409,70 @@ function main() {
     console.error(String(error))
     process.exit(1)
   }
-  if (args.list) {
-    let names = list_sheet_names(args.input)
-    for (let name of names) {
-      console.log(name)
+  let input = args.input
+  let temp_file = ''
+  try {
+    if (is_google_sheet_url(input)) {
+      if (
+        !args.list &&
+        args.output !== '/dev/stdout' &&
+        args.output.toLowerCase().endsWith('.xlsx') &&
+        args.fields.length === 0 &&
+        args.exclude_fields.length === 0 &&
+        args.trim_string &&
+        args.trim_rows &&
+        args.trim_cols
+      ) {
+        await download_google_sheet({
+          url: input,
+          file: args.output,
+          service_account_file: args.google_credentials || undefined,
+        })
+        return
+      }
+      temp_file = join(
+        tmpdir(),
+        `table-transform-google-sheet-${process.pid}-${Date.now()}.xlsx`,
+      )
+      await download_google_sheet({
+        url: input,
+        file: temp_file,
+        service_account_file: args.google_credentials || undefined,
+      })
+      input = temp_file
     }
-    return
+    if (args.list) {
+      let names = list_sheet_names(input)
+      for (let name of names) {
+        console.log(name)
+      }
+      return
+    }
+    let output =
+      args.output === '/dev/stdout' ? '/dev/stdout.' + args.format : args.output
+    let sheets = read_file({
+      file: input,
+      separator: args.input_separator,
+      trim_string: args.trim_string,
+      trim_rows: args.trim_rows,
+      trim_cols: args.trim_cols,
+      fields: args.fields,
+      exclude_fields: args.exclude_fields,
+    })
+    write_file({
+      file: output,
+      sheets,
+      show_name: args.show_name,
+      separator: args.output_separator,
+      json_format: args.json_format,
+    })
+  } finally {
+    if (temp_file) {
+      rmSync(temp_file, { force: true })
+    }
   }
-  let output =
-    args.output === '/dev/stdout' ? '/dev/stdout.' + args.format : args.output
-  let sheets = read_file({
-    file: args.input,
-    separator: args.input_separator,
-    trim_string: args.trim_string,
-    trim_rows: args.trim_rows,
-    trim_cols: args.trim_cols,
-    fields: args.fields,
-    exclude_fields: args.exclude_fields,
-  })
-  write_file({
-    file: output,
-    sheets,
-    show_name: args.show_name,
-    separator: args.output_separator,
-    json_format: args.json_format,
-  })
 }
-main()
+main().catch(error => {
+  console.error(String(error))
+  process.exit(1)
+})

@@ -6,6 +6,9 @@ dist/
 .*-debug.log
 *.tsbuildinfo
 .env
+service-account*.json
+google-credentials*.json
+*.sa.json
 *.tgz
 .DS_Store
 Thumbs.db
