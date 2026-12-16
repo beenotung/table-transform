@@ -14,7 +14,7 @@ Convert tabular data between markdown, CSV, TSV, Excel (xlsx), JSON, and plain t
 - Trim whitespace, empty rows, and empty columns by default (can be disabled)
 - Pick or exclude columns by header name
 - Export JSON as array of objects or 2D array of values
-- Download private Google Sheets as local `.xlsx` via a service account
+- Download private Google Sheets (and uploaded `.xlsx` files) as local `.xlsx` via a service account
 - TypeScript support with typed return values per format
 
 ## Installation
@@ -135,7 +135,8 @@ Public Google Sheets (anyone with the link can view) can be downloaded directly 
 table-transform "https://docs.google.com/spreadsheets/d/<id>/edit" sheet.xlsx
 ```
 
-Private Google Sheets can be downloaded as local `.xlsx` files using a service account:
+Private Google Sheets can be downloaded as local `.xlsx` files using a service account.
+This supports both native Google Sheets (exported via Drive API) and uploaded `.xlsx` files stored in Google Drive (downloaded as the original file via Drive media endpoint):
 
 1. Enable **Google Drive API** in a Google Cloud project.
 2. Create a service account and download its JSON key file.
