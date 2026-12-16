@@ -406,7 +406,11 @@ async function get_google_access_token(
   return data.access_token
 }
 
-/** Download a Google Sheet as a local .xlsx file using a service account. */
+/**
+ * Download a Google Sheet as a local .xlsx file.
+ * Uses a service account when credentials are provided (or set via
+ * GOOGLE_APPLICATION_CREDENTIALS), otherwise downloads public sheets directly.
+ */
 export async function download_google_sheet(args: {
   /** Google Sheets URL or spreadsheet ID. */
   url: string
@@ -419,33 +423,52 @@ export async function download_google_sheet(args: {
     throw new Error(`Output file must end with .xlsx: ${args.file}`)
   }
   let sheet_id = parse_google_sheet_id(args.url)
-  let credentials = load_google_service_account(args.service_account_file)
-  let access_token = await get_google_access_token(credentials)
-  let export_url =
-    'https://www.googleapis.com/drive/v3/files/' +
-    encodeURIComponent(sheet_id) +
-    '/export?mimeType=' +
-    encodeURIComponent(google_sheet_mime)
-  let res = await fetch(export_url, {
-    headers: {
-      authorization: `Bearer ${access_token}`,
-    },
-  })
-  if (!res.ok) {
-    let text = await res.text()
-    let hint =
+  let credentials_path =
+    args.service_account_file || process.env.GOOGLE_APPLICATION_CREDENTIALS
+  let res: Response
+  let failure_hint: string
+  if (credentials_path) {
+    let credentials = load_google_service_account(credentials_path)
+    let access_token = await get_google_access_token(credentials)
+    let export_url =
+      'https://www.googleapis.com/drive/v3/files/' +
+      encodeURIComponent(sheet_id) +
+      '/export?mimeType=' +
+      encodeURIComponent(google_sheet_mime)
+    res = await fetch(export_url, {
+      headers: {
+        authorization: `Bearer ${access_token}`,
+      },
+    })
+    failure_hint =
       res.status === 404 || res.status === 403
         ? ` Ensure the sheet is shared with ${credentials.client_email} and Google Drive API is enabled for the service account project.`
         : ''
+  } else {
+    let export_url =
+      'https://docs.google.com/spreadsheets/d/' +
+      encodeURIComponent(sheet_id) +
+      '/export?format=xlsx'
+    res = await fetch(export_url, { redirect: 'follow' })
+    failure_hint =
+      res.status === 401 || res.status === 403 || res.status === 404
+        ? ' The sheet may not be public; make it viewable by anyone with the link or provide service account credentials.'
+        : ''
+  }
+  if (!res.ok) {
+    let text = await res.text()
     throw new Error(
-      `Failed to export Google Sheet: ${format_google_api_error(res.status, text)}.${hint}`,
+      `Failed to export Google Sheet: ${format_google_api_error(res.status, text)}.${failure_hint}`,
     )
   }
+  let content_type = res.headers.get('content-type') || 'unknown'
   let content = Buffer.from(await res.arrayBuffer())
   if (content.length < 2 || content[0] !== 0x50 || content[1] !== 0x4b) {
-    let content_type = res.headers.get('content-type') || 'unknown'
+    let hint = credentials_path
+      ? ''
+      : ' The sheet may not be public; make it viewable by anyone with the link or provide service account credentials.'
     throw new Error(
-      `Google Drive export did not return an xlsx file (content-type: ${content_type})`,
+      `Google Drive export did not return an xlsx file (content-type: ${content_type}).${hint}`,
     )
   }
   writeFileSync(args.file, content)
